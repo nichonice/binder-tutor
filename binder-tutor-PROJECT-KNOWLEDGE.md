@@ -59,7 +59,8 @@ Firestore (data), GitHub Actions (scheduler), GitHub Pages (hosting).
 |---|---|---|
 | `users/{uid}` | klient | `{name, email, photoURL, driveFolderId, pendingImports[], binderMode{}, notForTrade[]}` |
 | `wants/{uid}` | klient + nat-job | `{cards: [{name, scryfallId, set, cn}], updated}` |
-| `collections/{uid}` | nat-job | `{name, cardCount, uniqueCount, listCount, chunks, binders[], updated}` |
+| `collections/{uid}` | nat-job | `{name, cardCount, uniqueCount, listCount, chunks, binders[], baseline, updated}` |
+| `collections/{uid}/index/seen` | nat-job | `{rows: ["kortnøgle\tYYYY-MM-DD", ...], baseline}` — hvornår hvert kort dukkede op første gang |
 | `collections/{uid}/chunks/{n}` | nat-job | `{cards: [...]}` — se kortformat nedenfor |
 | `collections/{uid}/index/names` | nat-job | `{rows: ["navn\tmode\teur\tantal\n...", ...], count}` — kompakt indeks til matching i browseren |
 
@@ -88,6 +89,21 @@ mest handelsvenlige tilstand og højeste pris blandt eksemplarerne. Ejerens
 Det er nøglen til at matche i browseren: en fuld samling fylder ~4,6 MB i chunks
 (regeltekst m.m.), indekset ~170 kB. Ti venners indeks er under 2 MB — acceptabelt
 på mobil, hvilket alles fulde samlinger ikke ville være.
+
+### "Senest tilføjet" — firstSeen og baseline
+
+ManaBox eksporterer normalt ingen "tilføjet"-dato, så nat-jobbet fører selv bog i
+`collections/{uid}/index/seen`: en linje pr. kortnøgle (`scryfallId`, ellers
+`navn|sæt|cn`) med den dato kortet første gang blev set. Kort får feltet
+`firstSeen` i chunks, og frontenden sorterer og filtrerer på det.
+
+`baseline` er datoen for allerførste sync. Et kort tæller kun som nyt hvis
+`firstSeen > baseline` — ellers ville hele samlingen blive markeret ny den dag
+funktionen blev taget i brug. Har eksporten en dato-kolonne (`Date Added` m.fl.),
+vinder den over vores egen bogføring.
+
+Kendt begrænsning: nøglen er pr. printing, så en **forøgelse af antal** (1 → 3
+eksemplarer af samme kort) registreres ikke som nyt.
 
 ### `binderMode` — handel vs. deck vs. liste
 

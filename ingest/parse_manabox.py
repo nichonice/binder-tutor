@@ -35,6 +35,9 @@ def parse_csv(raw: bytes) -> list[dict]:
             "scryfallId": r.get("Scryfall ID", ""),
             "binder": _first(r, "Binder Name", "Binder", "binder_name"),
             "binderType": _first(r, "Binder Type", "binder_type"),
+            # ManaBox eksporterer ikke altid en dato. Findes den, vinder den over
+            # nat-jobbets egen bogføring af hvornår kortet dukkede op.
+            "added": _first(r, "Date Added", "Added", "date_added", "Created At"),
         })
     return cards
 

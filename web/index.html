@@ -37,6 +37,7 @@ button.primary { background:var(--accent); color:#1a1a1a; border:none; font-weig
 .wantb { background:var(--want); color:#0c2214; }
 .lockb { background:var(--lock); color:#241008; }
 .listb { background:#5a6178; color:#e8e9ee; }
+.newb { background:#3d7de0; color:#eaf2ff; }
 .heart { position:absolute; top:6px; right:6px; width:34px; height:34px; border-radius:50%; border:none; cursor:pointer;
   background:rgba(0,0,0,.6); color:#fff; font-size:1.05rem; display:flex; align-items:center; justify-content:center; }
 .heart.on { background:var(--want); color:#0c2214; }
@@ -232,6 +233,15 @@ const firebaseConfig = {
 // prik på fanen og en banner, indtil de har læst den. 'todo' er valgfri og
 // bruges til ting brugerne selv skal gøre. Understøtter **fed** i teksten.
 const PATCH_NOTES = [
+  {
+    v: "1.8", date: "3. august 2026",
+    title: "Se hvad der er kommet nyt — og Alle samlinger virker nu rigtigt",
+    items: [
+      "**Senest tilføjet.** Nyt filter og ny sortering under Venner. Vælg fx *Seneste 7 dage* og kombinér med 🌍 Alle samlinger, så ser du alt gruppen har købt eller scannet ind den seneste uge. Kort der er kommet til inden for 14 dage får et blåt **NY**-mærke.",
+      "**Fejl rettet:** dropdownen sagde Alle samlinger, men viste i virkeligheden den første person på listen. Man skulle klikke rundt før det virkede. Nu passer visning og indhold sammen — og appen husker hvem du sidst kiggede på.",
+    ],
+    todo: "Datoerne begynder at tælle fra næste nat-sync. De kort du allerede har, regnes som udgangspunktet og bliver ikke markeret som nye.",
+  },
   {
     v: "1.7", date: "3. august 2026",
     title: "Farvefiltret virker som man forventer",
@@ -510,6 +520,18 @@ function ageInDays(updated){
   return isNaN(t) ? null : Math.floor((Date.now() - t) / 86400000);
 }
 const isStale = updated => { const d = ageInDays(updated); return d != null && d >= STALE_DAYS; };
+
+// ---------- Senest tilføjet ----------
+// ManaBox har ingen "tilføjet"-dato, så nat-jobbet fører selv bog: dukker et kort
+// op som ikke stod der i går, får det dagens dato i firstSeen. Ved allerførste sync
+// får alt samme dato (baseline) — så er intet "nyt", hvilket er det rigtige.
+const NEW_DAYS = 14;
+const withinDays = (date, days) => {
+  const d = ageInDays(date);
+  return d != null && d <= days;
+};
+const isNewCard = (c, baseline) =>
+  !!(c.firstSeen && baseline && c.firstSeen > baseline && withinDays(c.firstSeen, NEW_DAYS));
 const staleNote = updated => {
   const d = ageInDays(updated);
   return d == null ? "" : ` ⚠ ikke opdateret i ${d} dage`;
@@ -635,6 +657,7 @@ async function drawCard(){
       <div class="lbtext" id="lbtext">${c.text?esc(c.text):`<span style="color:var(--muted)">Henter regeltekst fra Scryfall...</span>`}</div>
       <div class="lbrows">
         ${row("Ejer", esc(c._ownerName||""))}
+        ${row("Tilføjet", c.firstSeen ? new Date(c.firstSeen).toLocaleDateString("da") : "")}
         ${row("Sæt", [esc(c.setName||c.set||""), c.cn?"#"+esc(c.cn):""].filter(Boolean).join(" "))}
         ${row("Sjældenhed", esc(c.rarity||""))}
         ${row("Mana value", c.cmc!=null?c.cmc:"")}
@@ -746,7 +769,7 @@ function bindOnboarding(){
 // ---------- Venner (samlinger) ----------
 const F = { q:"", text:"", type:"", colors:new Set(), cmode:"exact", cmcMin:"", cmcMax:"",
             set:"", rar:new Set(), foil:"", cond:"", binder:"", lock:"", want:"",
-            pmin:"", pmax:"", sort:"name", sq:"", sqNames:null };
+            pmin:"", pmax:"", sort:"name", sq:"", sqNames:null, added:"" };
 
 async function renderFriends() {
   view.innerHTML = `
@@ -793,6 +816,14 @@ async function renderFriends() {
         <div><label>Pris (<span class="curlbl">${FX.code==="EUR"?"€":"kr"}</span>)</label>
           <div class="pair2"><input id="pmin" type="number" min="0" placeholder="fra"><input id="pmax" type="number" min="0" placeholder="til"></div>
         </div>
+        <div><label>Tilføjet</label>
+          <select id="added">
+            <option value="">Hele samlingen</option>
+            <option value="7">Seneste 7 dage</option>
+            <option value="30">Seneste 30 dage</option>
+            <option value="90">Seneste 90 dage</option>
+          </select>
+        </div>
         <div><label>Mine wants</label>
           <select id="want"><option value="">Alle kort</option><option value="1">Kun mine wants</option><option value="0">Skjul mine wants</option></select>
         </div>
@@ -807,6 +838,7 @@ async function renderFriends() {
         <label style="margin:0">Sortér</label>
         <select id="sort">
           <option value="name">Navn A-Å</option>
+          <option value="added-desc">Senest tilføjet</option>
           <option value="price-desc">Pris, højeste først</option>
           <option value="price-asc">Pris, laveste først</option>
           <option value="cmc-asc">Mana value, lav→høj</option>
@@ -839,8 +871,9 @@ async function renderFriends() {
     : `<option>Ingen samlinger endnu</option>`;
 
   let cards = [], filtered = [], shown = 0, ownerId = null, modes = {}, baseStatus = "";
-  const modesByUid = {};
-  ids.forEach(id => modesByUid[id] = modesOf(id));
+  const modesByUid = {}, baselineByUid = {};
+  ids.forEach(id => { modesByUid[id] = modesOf(id); baselineByUid[id] = cols[id].baseline; });
+  const baselineFor = c => c._owner ? baselineByUid[c._owner] : (ownerId === "*" ? null : baselineByUid[ownerId]);
   // I "Alle"-visning bærer hvert kort sin ejer, så binder-status slås op hos den
   // rigtige person — ikke hos den der tilfældigvis er valgt i dropdownen.
   const modesFor = c => c._owner ? (modesByUid[c._owner] || {}) : modes;
@@ -902,10 +935,10 @@ async function renderFriends() {
   // (som gentegner hele viewet). Skriv dem tilbage i kontrollerne.
   function syncPanel(){
     ["q","text","type","cmcMin","cmcMax","pmin","pmax","sq"].forEach(k=>{ if($(k)) $(k).value = F[k] || ""; });
-    ["foil","lock","want","sort","cmode"].forEach(k=>{ if($(k)) $(k).value = F[k]; });
+    ["foil","lock","want","sort","cmode","added"].forEach(k=>{ if($(k)) $(k).value = F[k]; });
     $("colors").querySelectorAll(".chip").forEach(c=>c.classList.toggle("on", F.colors.has(c.dataset.c)));
     $("rar").querySelectorAll(".chip").forEach(c=>c.classList.toggle("on", F.rar.has(c.dataset.r)));
-    const active = F.q||F.text||F.type||F.set||F.cond||F.binder||F.foil||F.lock||F.want
+    const active = F.q||F.text||F.type||F.set||F.cond||F.binder||F.foil||F.lock||F.want||F.added
       ||F.cmcMin!==""||F.cmcMax!==""||F.pmin!==""||F.pmax!==""||F.colors.size||F.rar.size||F.sqNames;
     if (active) $("panel").classList.add("open");
   }
@@ -930,6 +963,7 @@ async function renderFriends() {
     if (F.lock === "locked" && mode !== "deck")  return false;
     if (F.lock === "list"   && mode !== "list")  return false;
     if (F.lock === ""       && mode === "list")  return false;   // standard: skjul lister
+    if (F.added && !withinDays(c.firstSeen, Number(F.added))) return false;
     const isW = wn.has(c.name.toLowerCase()) || wn.has(front(c.name));
     if (F.want === "1" && !isW) return false;
     if (F.want === "0" && isW) return false;
@@ -962,6 +996,8 @@ async function renderFriends() {
 
   function sortCards(a,b){
     switch (F.sort) {
+      case "added-desc": return String(b.firstSeen||"").localeCompare(String(a.firstSeen||""))
+                             || a.name.localeCompare(b.name,"da");
       case "price-desc": return (b.eur ?? -1) - (a.eur ?? -1);
       case "price-asc":  return (a.eur ?? 1e9) - (b.eur ?? 1e9);
       case "cmc-asc":    return (a.cmc ?? 1e9) - (b.cmc ?? 1e9) || a.name.localeCompare(b.name,"da");
@@ -987,7 +1023,8 @@ async function renderFriends() {
     const wn = wantNames();
     const slice = filtered.slice(shown, shown+100);
     $("grid").insertAdjacentHTML("beforeend", slice.map((c,i)=>
-      cardHtml(c, wn.has(c.name.toLowerCase()) || wn.has(front(c.name)), modeOf(c,modesFor(c)), shown+i)).join(""));
+      cardHtml(c, wn.has(c.name.toLowerCase()) || wn.has(front(c.name)), modeOf(c,modesFor(c)),
+               shown+i, isNewCard(c, baselineFor(c)))).join(""));
     shown += slice.length;
     $("more").style.display = shown < filtered.length ? "block" : "none";
     bindHearts();
@@ -1007,13 +1044,13 @@ async function renderFriends() {
   }
 
   // --- events ---
-  $("who").onchange = e => load(e.target.value);
+  $("who").onchange = e => { localStorage.setItem("bt.who", e.target.value); load(e.target.value); };
   $("ftog").onclick = () => $("panel").classList.toggle("open");
   const deb = (fn,ms=250) => { let t; return (...a)=>{ clearTimeout(t); t=setTimeout(()=>fn(...a),ms); }; };
   $("q").oninput    = deb(e => { F.q = e.target.value.toLowerCase().trim(); draw(); });
   $("text").oninput = deb(e => { F.text = e.target.value.toLowerCase().trim(); draw(); });
   $("type").oninput = deb(e => { F.type = e.target.value.toLowerCase().trim(); draw(); });
-  ["set","cond","binder","foil","lock","want","sort"].forEach(k =>
+  ["set","cond","binder","foil","lock","want","sort","added"].forEach(k =>
     $(k).onchange = e => { F[k === "cond" ? "cond" : k] = e.target.value; draw(); });
   ["cmcMin","cmcMax","pmin","pmax"].forEach(k =>
     $(k).oninput = deb(e => { F[k] = e.target.value; draw(); }));
@@ -1042,25 +1079,33 @@ async function renderFriends() {
   $("more").onclick = more;
   $("clr").onclick = () => {
     Object.assign(F, { q:"", text:"", type:"", cmcMin:"", cmcMax:"", set:"", foil:"", cond:"",
-                       binder:"", lock:"", want:"", pmin:"", pmax:"", sort:"name", sq:"", sqNames:null });
+                       binder:"", lock:"", want:"", pmin:"", pmax:"", sort:"name", sq:"", sqNames:null, added:"" });
     F.colors.clear(); F.rar.clear();
     ["q","text","type","cmcMin","cmcMax","pmin","pmax","sq"].forEach(k=>{ if($(k)) $(k).value=""; });
-    ["set","cond","binder","foil","lock","want"].forEach(k=>{ if($(k)) $(k).value=""; });
+    ["set","cond","binder","foil","lock","want","added"].forEach(k=>{ if($(k)) $(k).value=""; });
     $("sort").value = "name"; $("cmode").value = "exact";
     $("panel").querySelectorAll(".chip").forEach(c=>c.classList.remove("on"));
     draw();
   };
 
-  if (ids.length) load(ids[0]); else $("status").textContent = "Ingen samlinger synket endnu.";
+  // Load det der FAKTISK står i dropdownen. Tidligere blev ids[0] loadet, mens
+  // dropdownen viste "Alle samlinger" — så visning og indhold var ude af trit.
+  if (ids.length) {
+    const saved = localStorage.getItem("bt.who");
+    if (saved && (saved === "*" ? ids.length > 1 : cols[saved])) $("who").value = saved;
+    load($("who").value);
+  } else {
+    $("status").textContent = "Ingen samlinger synket endnu.";
+  }
 }
 
-function cardHtml(c, isWant, mode, idx){
+function cardHtml(c, isWant, mode, idx, isNew){
   const dim = mode === "deck" || mode === "list";
   const modeBadge = mode === "deck" ? `<span class="badge lockb">I DECK</span>`
                   : mode === "list" ? `<span class="badge listb">LISTE</span>` : "";
   const p = c.eur != null ? `<div class="price">${money(c.eur)}${c.qty>1?` <span style="color:var(--muted);font-weight:400">· i alt ${money(c.eur*c.qty)}</span>`:""}</div>` : "";
   return `<div class="card${isWant?' want':''}${dim?' locked':''}"${idx!=null?` data-i="${idx}" style="cursor:zoom-in"`:""}>
-    <div class="badges">${c.qty>1?`<span class="badge qty">x${c.qty}</span>`:""}${c.foil?`<span class="badge foil">FOIL</span>`:""}${isWant?`<span class="badge wantb">WANT</span>`:""}${modeBadge}</div>
+    <div class="badges">${c.qty>1?`<span class="badge qty">x${c.qty}</span>`:""}${c.foil?`<span class="badge foil">FOIL</span>`:""}${isWant?`<span class="badge wantb">WANT</span>`:""}${isNew?`<span class="badge newb">NY</span>`:""}${modeBadge}</div>
     ${idx!=null?`<button class="heart${isWant?' on':''}" data-i="${idx}" title="${isWant?'Fjern fra wants':'Tilføj til mine wants'}">${isWant?'♥':'♡'}</button>`:""}
     <img loading="lazy" src="${scryImg(c.scryfallId)}" onerror="this.style.opacity=.15">
     <div class="info"><div class="name">${esc(c.name)}</div>

@@ -73,9 +73,17 @@ Se den udførlige `binder-tutor-SETUP.md`. Kort fortalt:
 3. Kør "Nightly sync" manuelt for at teste
 
 ### 3. Firestore rules
-Deploy `firestore.rules` (Console → Firestore → Rules, eller `firebase deploy
---only firestore:rules`). De giver: login kræves for at læse, du kan kun skrive dine
-egne `users/{uid}` og `wants/{uid}`, og `collections` skrives kun af nat-jobbet.
+Deploy `firestore.rules` — enten via Console → Firestore → Rules (copy/paste), eller
+med CLI'en. `firebase.json` og `.firebaserc` ligger i repoet, så CLI'en virker uden
+`firebase init`:
+
+```powershell
+npx firebase-tools login          # kun første gang
+npx firebase-tools deploy --only firestore:rules
+```
+
+Reglerne giver: login kræves for at læse, du kan kun skrive dine egne
+`users/{uid}` og `wants/{uid}`, og `collections` skrives kun af nat-jobbet.
 Undercollections (`chunks`, `index`) har egne regler — rules cascader ikke.
 
 ### 4. Frontend
@@ -96,9 +104,10 @@ Undercollections (`chunks`, `index`) har egne regler — rules cascader ikke.
 |---|---|---|
 | `users/{uid}` | klient | `{name, email, photoURL, driveFolderId, pendingImports[], binderMode{}, notForTrade[]}` |
 | `wants/{uid}` | klient + nat-job | `{cards: [{name, scryfallId, set, cn}], updated}` |
-| `collections/{uid}` | nat-job | `{name, cardCount, uniqueCount, listCount, chunks, binders[], updated}` |
+| `collections/{uid}` | nat-job | `{name, cardCount, uniqueCount, listCount, chunks, binders[], baseline, updated}` |
+| `collections/{uid}/index/seen` | nat-job | `{rows: ["kortnøgle\tYYYY-MM-DD", ...], baseline}` — grundlag for "senest tilføjet" |
 | `collections/{uid}/chunks/{n}` | nat-job | kortliste, opdelt efter byte-størrelse (≤ 1 MB/doc) |
-| `collections/{uid}/index/names` | nat-job | `{cards: [[navn, mode, eur, antal], ...]}` — kompakt indeks til matching i browseren |
+| `collections/{uid}/index/names` | nat-job | `{rows: ["navn\tmode\teur\tantal\n...", ...], count}` — kompakt indeks til matching i browseren |
 
 Kort i chunks bærer ManaBox-felterne (`name, set, cn, foil, qty, condition, rarity,
 scryfallId, binder, binderType`) plus Scryfall-berigelse (`eur, cmc, ci, colors, type,

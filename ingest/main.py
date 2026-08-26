@@ -14,6 +14,7 @@ slår igennem med det samme i stedet for at vente på næste nattekørsel.
 """
 import json
 import os
+import re
 import sys
 from datetime import datetime, timezone
 
@@ -198,20 +199,52 @@ def name_index(cards: list[dict], modes: dict) -> list[list]:
     return [[n, MODE_CHAR[v[0]], v[1], v[2]] for n, v in sorted(best.items())]
 
 
-def pack_index(idx: list[list], max_bytes: int = 900_000) -> list[str]:
-    """Pak navneindekset til tab-separerede linjer, samlet i tekstblokke.
+def card_key(c: dict) -> str:
+    """Stabil nøgle pr. printing — bruges til at huske hvornår et kort dukkede
+    op første gang. scryfallId er entydigt; ellers falder vi tilbage på
+    navn+sæt+samlernummer."""
+    return c.get("scryfallId") or f"{c.get('name','')}|{c.get('set','')}|{c.get('cn','')}"
 
-    Firestore tillader IKKE arrays inde i arrays, så indekset kan ikke gemmes
-    som [[navn, mode, ...], ...]. En liste af strenge er tilladt, og tekst er
-    samtidig mere kompakt end JSON-objekter, hvor feltnavnene gentages pr. kort.
-    Blokkene holdes under dokumentgrænsen på 1 MB.
 
-    Linjeformat: navn \t mode \t pris \t antal   (pris tom hvis ukendt)
-    Kortnavne kan ikke indeholde tab eller linjeskift, så formatet er entydigt."""
-    rows = [
-        "\t".join([n, ch, "" if eur is None else f"{eur:.2f}", str(qty)])
-        for n, ch, eur, qty in idx
-    ]
+def load_seen(ref) -> tuple[dict, str | None]:
+    """Læs {kortnøgle: YYYY-MM-DD} + samlingens baseline-dato.
+
+    ManaBox eksporterer ingen 'tilføjet'-dato, så nat-jobbet fører selv bog:
+    dukker en nøgle op som ikke stod der i går, er kortet nyt."""
+    doc = ref.collection("index").document("seen").get()
+    if not doc.exists:
+        return {}, None
+    d = doc.to_dict() or {}
+    seen = {}
+    for block in d.get("rows", []):
+        for line in block.split("\n"):
+            k, _, v = line.partition("\t")
+            if k:
+                seen[k] = v
+    return seen, d.get("baseline")
+
+
+DATE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})")
+
+
+def apply_first_seen(cards: list[dict], seen: dict, today: str) -> dict:
+    """Sæt firstSeen på hvert kort og returnér det opdaterede seen-map.
+
+    Rækkefølge: ManaBox' egen dato hvis eksporten har en → ellers den dato vi
+    selv registrerede sidst → ellers i dag (kortet er nyt)."""
+    out = {}
+    for c in cards:
+        k = card_key(c)
+        own = DATE_RE.match(c.get("added") or "")
+        d = (own.group(1) if own else None) or seen.get(k) or today
+        out[k] = d
+        c["firstSeen"] = d
+        c.pop("added", None)
+    return out
+
+
+def pack_rows(rows: list[str], max_bytes: int = 900_000) -> list[str]:
+    """Saml linjer i tekstblokke under Firestores dokumentgrænse på 1 MB."""
     out: list[str] = []
     buf: list[str] = []
     size = 0
@@ -225,6 +258,22 @@ def pack_index(idx: list[list], max_bytes: int = 900_000) -> list[str]:
     if buf:
         out.append("\n".join(buf))
     return out
+
+
+def pack_index(idx: list[list], max_bytes: int = 900_000) -> list[str]:
+    """Pak navneindekset til tab-separerede linjer, samlet i tekstblokke.
+
+    Firestore tillader IKKE arrays inde i arrays, så indekset kan ikke gemmes
+    som [[navn, mode, ...], ...]. En liste af strenge er tilladt, og tekst er
+    samtidig mere kompakt end JSON-objekter, hvor feltnavnene gentages pr. kort.
+    Blokkene holdes under dokumentgrænsen på 1 MB.
+
+    Linjeformat: navn \t mode \t pris \t antal   (pris tom hvis ukendt)
+    Kortnavne kan ikke indeholde tab eller linjeskift, så formatet er entydigt."""
+    return pack_rows([
+        "\t".join([n, ch, "" if eur is None else f"{eur:.2f}", str(qty)])
+        for n, ch, eur, qty in idx
+    ], max_bytes)
 
 
 def chunk_cards(cards: list[dict]):
@@ -298,6 +347,13 @@ def main() -> int:
             cards = [enrich_card(c, cmap) for c in collections[uid]]
             collections[uid] = cards
             ref = db.collection("collections").document(uid)
+
+            # "Senest tilføjet": husk hvornår hvert kort dukkede op første gang.
+            seen, baseline = load_seen(ref)
+            today = now[:10]
+            baseline = baseline or today          # første kørsel = nulpunkt
+            seen = apply_first_seen(cards, seen, today)
+            n_new = sum(1 for c in cards if c["firstSeen"] == today) if baseline != today else 0
             for old in ref.collection("chunks").stream():
                 old.reference.delete()
             n_chunks = 0
@@ -316,8 +372,16 @@ def main() -> int:
                 "listCount": n_list,
                 "chunks": n_chunks,
                 "binders": binder_summary(cards),
+                "baseline": baseline,
                 "updated": now,
             })
+            ref.collection("index").document("seen").set({
+                "rows": pack_rows([f"{k}\t{v}" for k, v in sorted(seen.items())]),
+                "baseline": baseline,
+                "updated": now,
+            })
+            if n_new:
+                print(f"[{uid}] {n_new} nye kort siden sidste sync")
             if n_list:
                 print(f"[{uid}] {n_list} kort ligger i lister (ikke talt som fysiske)")
 
