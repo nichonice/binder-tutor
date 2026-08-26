@@ -1,3 +1,18 @@
-google-cloud-firestore>=2.16
-google-api-python-client>=2.130
-google-auth>=2.30
+# Versioner er PINNET med vilje.
+#
+# Nat-jobbet installerer afhængigheder på ny ved hver kørsel. Med åbne krav
+# (>=) betyder det at et hvilket som helst nyt release fra Google kan vælte
+# jobbet uden at vi har rørt en linje kode.
+#
+# Det skete 26-08-2026: google-cloud-firestore 2.29.0 (udgivet 24-08-2026)
+# URL-koder database-ID'et, så Firestore afviser kaldet med
+# "400 Invalid database id %28default%29". 2.28.1 virker.
+#
+# Vil du opgradere: hæv ét tal ad gangen, kør workflowet manuelt, og se at
+# "Versioner"-steppet og resten af loggen ser rigtige ud, før du committer.
+google-cloud-firestore==2.28.1
+
+# Disse to har ikke drillet. Loft på hovedversion, så et 3.x-release ikke
+# kan vælte jobbet uvarslet.
+google-api-python-client>=2.130,<3
+google-auth>=2.30,<3

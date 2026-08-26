@@ -21,6 +21,13 @@ jobs:
       - name: Install dependencies
         run: pip install -r ingest/requirements.txt
 
+      # Gør et fremtidigt biblioteksbrud diagnosticerbart med det samme:
+      # sammenlign med en tidligere grøn kørsel i stedet for at gætte.
+      - name: Versioner
+        run: |
+          python --version
+          pip list --format=freeze | grep -Ei '^(google|grpcio|protobuf)' || true
+
       - name: Run ingest
         working-directory: ${{ github.workspace }}
         env:
